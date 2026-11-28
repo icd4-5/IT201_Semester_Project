@@ -26,12 +26,36 @@ public class WhackAMoleGame : MonoBehaviour
     private readonly List<Transform> holes = new List<Transform>();
     private WhackAMoleSession session;
     private Camera gameCamera;
-    private GameObject activeMole;
-    private Coroutine moleRoutine;
+    [Header("Sprint 2 Settings")]
+    public bool multiMoleMode;
     private bool roundActive;
-    private bool moleCanBeHit;
-    private bool moleWasHit;
-    private int lastHole = -1;
+    private readonly List<MoleTarget> activeMoles = new List<MoleTarget>();
+
+    // Each target has its own hit state and reserved hole.
+    private class MoleTarget
+    {
+        public GameObject obj;
+        public bool canBeHit;
+        public bool wasHit;
+        public int holeIndex = -1;
+        public int lastHole = -1;
+    }
+
+    public void SetDifficulty(int difficulty)
+    {
+        if (roundActive) return;
+        switch (difficulty)
+        {
+            case 0: visibleTime = 1.5f; timeBetweenMoles = 0.5f; break;
+            case 1: visibleTime = 0.9f; timeBetweenMoles = 0.2f; break;
+            case 2: visibleTime = 0.45f; timeBetweenMoles = 0.1f; break;
+        }
+    }
+
+    public void SetMultiMoleMode(bool enabled)
+    {
+        if (!roundActive) multiMoleMode = enabled;
+    }
 
     public bool IsConfigured()
     {
@@ -64,35 +88,34 @@ public class WhackAMoleGame : MonoBehaviour
 
         session = owner;
         gameCamera = cameraToUse;
-        lastHole = -1;
-
-        activeMole = Instantiate(molePrefab);
-        activeMole.name = "ActiveMole";
-        activeMole.transform.localScale *= Mathf.Max(0.01f, moleScale);
-        AddHitColliderIfNeeded(activeMole);
-        activeMole.SetActive(false);
-
+        // Instantiate one or two targets and run independent spawn cycles.
+        int count = Mathf.Clamp(multiMoleMode ? 2 : 1, 1, holes.Count);
         roundActive = true;
-        moleRoutine = StartCoroutine(RunMoles());
+        for (int i = 0; i < count; i++)
+        {
+            MoleTarget mole = new MoleTarget();
+            mole.obj = Instantiate(molePrefab);
+            mole.obj.name = "ActiveMole_" + (i + 1);
+            mole.obj.transform.localScale *= Mathf.Max(0.01f, moleScale);
+            AddHitColliderIfNeeded(mole.obj);
+            mole.obj.SetActive(false);
+            activeMoles.Add(mole);
+        }
+        foreach (MoleTarget mole in activeMoles)
+            StartCoroutine(RunMole(mole));
     }
 
     public void EndRound()
     {
         roundActive = false;
-        moleCanBeHit = false;
-        moleWasHit = false;
-
-        if (moleRoutine != null)
+        StopAllCoroutines();
+        foreach (MoleTarget mole in activeMoles)
         {
-            StopCoroutine(moleRoutine);
-            moleRoutine = null;
+            if (mole.obj == null) continue;
+            mole.obj.SetActive(false);
+            Destroy(mole.obj);
         }
-
-        if (activeMole != null)
-        {
-            Destroy(activeMole);
-            activeMole = null;
-        }
+        activeMoles.Clear();
     }
 
     private void OnDisable()
@@ -102,7 +125,7 @@ public class WhackAMoleGame : MonoBehaviour
 
     private void Update()
     {
-        if (!roundActive || !moleCanBeHit || activeMole == null ||
+        if (!roundActive || session == null || !session.RoundIsRunning ||
             gameCamera == null || Mouse.current == null)
             return;
 
@@ -125,12 +148,17 @@ public class WhackAMoleGame : MonoBehaviour
         {
             Transform target = hit.collider.transform;
 
-            if (target == activeMole.transform ||
-                target.IsChildOf(activeMole.transform))
+            // Score at most once per appearance of each target.
+            foreach (MoleTarget mole in activeMoles)
             {
-                moleWasHit = true;
-                moleCanBeHit = false;
-                session.RegisterHit();
+                if (mole.obj == null) continue;
+                if (target != mole.obj.transform && !target.IsChildOf(mole.obj.transform)) continue;
+                if (mole.canBeHit && !mole.wasHit)
+                {
+                    mole.wasHit = true;
+                    mole.canBeHit = false;
+                    session.RegisterHit();
+                }
                 return;
             }
 
@@ -144,19 +172,30 @@ public class WhackAMoleGame : MonoBehaviour
         }
     }
 
-    private IEnumerator RunMoles()
+    // Choose an unused hole, avoiding the previous hole when possible.
+    private int GetAvailableHole(MoleTarget mole)
+    {
+        List<int> available = new List<int>();
+        for (int i = 0; i < holes.Count; i++)
+        {
+            bool occupied = false;
+            foreach (MoleTarget other in activeMoles)
+                if (other.holeIndex == i) { occupied = true; break; }
+            if (!occupied) available.Add(i);
+        }
+        if (available.Count == 0) return -1;
+        if (available.Count > 1) available.Remove(mole.lastHole);
+        return available[UnityEngine.Random.Range(0, available.Count)];
+    }
+
+    private IEnumerator RunMole(MoleTarget mole)
     {
         while (roundActive)
         {
-            int nextHole = UnityEngine.Random.Range(0, holes.Count);
-
-            if (holes.Count > 1 && nextHole == lastHole)
-            {
-                nextHole = (nextHole +
-                    UnityEngine.Random.Range(1, holes.Count)) % holes.Count;
-            }
-
-            lastHole = nextHole;
+            int nextHole = GetAvailableHole(mole);
+            if (nextHole == -1) { yield return null; continue; }
+            mole.holeIndex = nextHole;
+            mole.lastHole = nextHole;
             Transform hole = holes[nextHole];
 
             Vector3 hiddenPosition =
@@ -165,39 +204,42 @@ public class WhackAMoleGame : MonoBehaviour
             Vector3 shownPosition =
                 hole.position + Vector3.up * visibleHeight;
 
-            activeMole.transform.SetPositionAndRotation(
+            mole.obj.transform.SetPositionAndRotation(
                 hiddenPosition, hole.rotation);
 
-            activeMole.SetActive(true);
-            moleCanBeHit = false;
-            moleWasHit = false;
+            mole.obj.SetActive(true);
+            mole.canBeHit = false;
+            mole.wasHit = false;
 
             yield return AnimateMole(
+                mole,
                 hiddenPosition, shownPosition, riseTime);
 
             if (!roundActive)
                 yield break;
 
-            moleCanBeHit = true;
+            mole.canBeHit = true;
             float remaining = visibleTime;
 
-            while (roundActive && !moleWasHit && remaining > 0f)
+            while (roundActive && !mole.wasHit && remaining > 0f)
             {
                 remaining -= Time.deltaTime;
                 yield return null;
             }
 
-            moleCanBeHit = false;
+            mole.canBeHit = false;
 
             yield return AnimateMole(
-                activeMole.transform.position,
+                mole,
+                mole.obj.transform.position,
                 hiddenPosition,
                 fallTime);
 
             if (!roundActive)
                 yield break;
 
-            activeMole.SetActive(false);
+            mole.obj.SetActive(false);
+            mole.holeIndex = -1;
 
             if (timeBetweenMoles > 0f)
                 yield return new WaitForSeconds(timeBetweenMoles);
@@ -205,6 +247,7 @@ public class WhackAMoleGame : MonoBehaviour
     }
 
     private IEnumerator AnimateMole(
+        MoleTarget mole,
         Vector3 from, Vector3 to, float duration)
     {
         duration = Mathf.Max(0.01f, duration);
@@ -217,13 +260,13 @@ public class WhackAMoleGame : MonoBehaviour
             float t = Mathf.SmoothStep(
                 0f, 1f, Mathf.Clamp01(elapsed / duration));
 
-            activeMole.transform.position = Vector3.Lerp(from, to, t);
+            mole.obj.transform.position = Vector3.Lerp(from, to, t);
 
             yield return null;
         }
 
-        if (roundActive && activeMole != null)
-            activeMole.transform.position = to;
+        if (roundActive && mole.obj != null)
+            mole.obj.transform.position = to;
     }
 
     private static void AddHitColliderIfNeeded(GameObject mole)

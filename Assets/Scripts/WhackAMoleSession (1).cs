@@ -20,7 +20,7 @@ public class WhackAMoleSession : MonoBehaviour
 
     [Header("Timing")]
     [Min(1)] public int countdownSeconds = 5;
-    [Min(5f)] public float roundDuration = 45f;
+    [Range(15f, 60f)] public float roundDuration = 45f;
     [Min(0f)] public float resultsSeconds = 2f;
     [Min(1)] public int pointsPerHit = 10;
 
@@ -28,7 +28,7 @@ public class WhackAMoleSession : MonoBehaviour
     public string highScoreKey = "IT201_WhackAMole_HighScore";
     public float mouseSensitivity = 0.12f;
 
-    private enum Phase { Idle, Countdown, Playing, Results }
+    private enum Phase { Idle, Settings, Countdown, Playing, Results }
     private Phase phase = Phase.Idle;
     private CharacterController controller;
     private bool previousMovementEnabled;
@@ -43,6 +43,10 @@ public class WhackAMoleSession : MonoBehaviour
     private int highScore;
     private bool newRecord;
     private Coroutine sequence;
+    private int difficulty = 1;
+    private bool multiMoleMode;
+    private bool difficultyOpen;
+    private readonly string[] difficultyNames = { "Easy", "Medium", "Hard" };
 
     public int Score => score;
     public int HighScore => highScore;
@@ -99,6 +103,21 @@ public class WhackAMoleSession : MonoBehaviour
         if (entranceInteraction != null)
             entranceInteraction.enabled = false;
 
+        // Hold E now opens the menu instead of starting the timer.
+        phase = Phase.Settings;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        multiMoleMode = moleGame.multiMoleMode;
+        difficultyOpen = false;
+    }
+
+    // Apply all three gameplay settings before starting the countdown.
+    private void StartConfiguredRound()
+    {
+        if (phase != Phase.Settings) return;
+        roundDuration = Mathf.Clamp(roundDuration, 15f, 60f);
+        moleGame.SetDifficulty(difficulty);
+        moleGame.SetMultiMoleMode(multiMoleMode);
         TeleportPlayer(gameSpawnPoint.position, gameSpawnPoint.rotation);
         pitch = 0f;
         playerCamera.transform.localRotation = Quaternion.identity;
@@ -174,6 +193,8 @@ public class WhackAMoleSession : MonoBehaviour
 
         phase = Phase.Idle;
         sequence = null;
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
         if (entranceInteraction != null)
         {
             entranceInteraction.ResetInteraction();
@@ -191,7 +212,7 @@ public class WhackAMoleSession : MonoBehaviour
 
     private void Update()
     {
-        if (phase == Phase.Idle || player == null || playerCamera == null)
+        if (phase == Phase.Idle || phase == Phase.Settings || player == null || playerCamera == null)
             return;
 
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
@@ -226,6 +247,66 @@ public class WhackAMoleSession : MonoBehaviour
             entranceInteraction.ResetInteraction();
     }
 
+    // IMGUI controls are created in code; no Canvas or EventSystem is needed.
+    private void DrawSettings()
+    {
+        float scale = Mathf.Min(Screen.width / 520f, Screen.height / 440f, 1.3f);
+        Matrix4x4 oldMatrix = GUI.matrix;
+        GUI.matrix = Matrix4x4.TRS(
+            new Vector3((Screen.width - 480f * scale) / 2f,
+                        (Screen.height - 400f * scale) / 2f, 0f),
+            Quaternion.identity, new Vector3(scale, scale, 1f));
+
+        Color oldColor = GUI.color;
+        GUI.color = new Color(0.06f, 0.08f, 0.11f, 0.98f);
+        GUI.DrawTexture(new Rect(0, 0, 480, 400), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+        GUIStyle heading = new GUIStyle(GUI.skin.label)
+        { fontSize = 25, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+        GUIStyle label = new GUIStyle(GUI.skin.label) { fontSize = 17 };
+        GUIStyle button = new GUIStyle(GUI.skin.button) { fontSize = 17 };
+        GUIStyle toggle = new GUIStyle(GUI.skin.toggle) { fontSize = 17 };
+        GUI.Label(new Rect(15, 12, 450, 45), "ROUND SETTINGS", heading);
+
+        // Feature 1: dropdown changes the target timing.
+        GUI.Label(new Rect(25, 70, 430, 25), "Difficulty", label);
+        if (GUI.Button(new Rect(25, 100, 430, 36), difficultyNames[difficulty] + "  v", button))
+            difficultyOpen = !difficultyOpen;
+
+        // Feature 2: slider sets the actual round length in whole seconds.
+        GUI.Label(new Rect(25, 155, 430, 26), "Round duration: " + Mathf.RoundToInt(roundDuration) + " seconds", label);
+        bool oldEnabled = GUI.enabled;
+        GUI.enabled = oldEnabled && !difficultyOpen;
+        roundDuration = Mathf.Clamp(Mathf.Round(GUI.HorizontalSlider(
+            new Rect(25, 190, 430, 22), roundDuration, 15f, 60f)), 15f, 60f);
+        GUI.enabled = oldEnabled;
+        GUI.Label(new Rect(25, 213, 100, 24), "15 sec", label);
+        GUI.Label(new Rect(395, 213, 70, 24), "60 sec", label);
+
+        // Feature 3: toggle enables two independent targets.
+        multiMoleMode = GUI.Toggle(new Rect(25, 255, 430, 32), multiMoleMode,
+            "Multi-mole mode (two targets)", toggle);
+        bool start = GUI.Button(new Rect(25, 318, 430, 48), "START GAME", button);
+
+        // Draw dropdown options last, above the other controls.
+        if (difficultyOpen)
+        {
+            // The overlay does not overlap the start button.
+            GUI.DrawTexture(new Rect(25, 137, 430, 108), Texture2D.blackTexture);
+            for (int i = 0; i < difficultyNames.Length; i++)
+            {
+                if (GUI.Button(new Rect(25, 137 + i * 36, 430, 36), difficultyNames[i], button))
+                {
+                    difficulty = i;
+                    difficultyOpen = false;
+                }
+            }
+        }
+        GUI.color = oldColor;
+        GUI.matrix = oldMatrix;
+        if (start) StartConfiguredRound();
+    }
+
     private void OnGUI()
     {
         if (phase == Phase.Idle)
@@ -245,6 +326,12 @@ public class WhackAMoleSession : MonoBehaviour
 
         GUIStyle body = new GUIStyle(title) { fontSize = Mathf.RoundToInt(19 * factor) };
         body.normal.textColor = Color.white;
+
+        if (phase == Phase.Settings)
+        {
+            DrawSettings();
+            return;
+        }
 
         if (phase == Phase.Countdown || phase == Phase.Results)
         {
